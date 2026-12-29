@@ -63,3 +63,37 @@ test('parcours : comptes, amis, messages, publications, sessions',async t=>{
   await a('/api/logout-all',{});
   assert.equal((await a('/api/me')).status,401);
 });
+
+test('profil, abonnements, groupes, notifications et administration',async t=>{
+  process.env.ADMIN='chef';
+  const s=createApp(':memory:');await new Promise(r=>s.listen(0,r));
+  t.after(()=>{s.closeAllConnections();s.close();delete process.env.ADMIN;});
+  const base='http://127.0.0.1:'+s.address().port;
+  const make=async h=>{let cookie='';const u=async(url,body)=>{
+    const r=await fetch(base+url,{method:body?'POST':'GET',headers:{cookie,...(body&&{'content-type':'application/json'})},body:body&&JSON.stringify(body)});
+    const c=r.headers.get('set-cookie');if(c)cookie=c.split(';')[0];return {status:r.status,data:await r.json()};};
+    u.id=(await u('/api/register',{name:h,handle:h,contact:h+'@example.com',password:'motdepasse1'})).data.id;return u;};
+  const chef=await make('chef'),a=await make('alice'),b=await make('bruno');
+  const ok=async(u,url,body)=>{const r=await u(url,body);assert.equal(r.status,200,url+' '+JSON.stringify(r.data));return r.data;};
+  assert.equal((await b('/api/follow',{id:a.id})).status,403);
+  await ok(a,'/api/profile/extra',{public:true,link:'https://example.com'});
+  await ok(b,'/api/follow',{id:a.id});
+  await ok(a,'/api/posts',{body:'Salut #yaounde @bruno',place:'Ici'});
+  const [p]=await ok(b,'/api/posts');assert.equal(p.place,'Ici');
+  assert.equal((await ok(b,'/api/posts?q=%23yaounde')).length,1);
+  await ok(b,'/api/posts/save',{id:p.id});assert.equal((await ok(b,'/api/posts?view=saved')).length,1);
+  await ok(b,'/api/posts/like',{id:p.id});
+  assert.deepEqual((await ok(a,'/api/notifications')).list.map(n=>n.type).sort(),['abonné','like']);
+  await ok(a,'/api/groups',{name:'Amis',public:true});
+  const g=(await ok(b,'/api/groups')).open[0];
+  assert.equal((await b('/api/group?id='+g.id)).status,403);
+  await ok(b,'/api/groups/join',{id:g.id});await ok(b,'/api/group/message',{id:g.id,body:'coucou'});
+  assert.equal((await ok(a,'/api/group?id='+g.id)).messages[0].body,'coucou');
+  await ok(b,'/api/report',{post:p.id,reason:'test'});
+  assert.equal((await a('/api/admin')).status,403);
+  assert.equal((await ok(chef,'/api/admin')).reports.length,1);
+  await ok(chef,'/api/admin/action',{action:'suspend',id:b.id});
+  assert.equal((await b('/api/me')).status,401);
+  assert.equal((await b('/api/login',{login:'bruno',password:'motdepasse1'})).status,403);
+  await ok(a,'/api/account/delete',{password:'motdepasse1'});
+});

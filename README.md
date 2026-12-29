@@ -8,19 +8,20 @@ Installer Node.js 22.13 ou plus récent, puis dans ce dossier :
 Ouvrir http://localhost:3000. Aucun `npm install` n'est nécessaire. Tests : `npm test`.
 
 ## Ce qui fonctionne
-Inscription (e-mail ou téléphone, non vérifiés), connexion, sessions et déconnexion de tous les appareils,
-changement de mot de passe, recherche, demandes d'amitié, messages texte en temps réel (SSE),
-publications texte et photo entre amis avec « j'aime », commentaires et modification, stories de 24 h,
-blocage, export des données, suppression et désactivation du compte, double authentification,
-réinitialisation du mot de passe par code de secours, profil, mode sombre.
+Comptes (double authentification, code de secours, désactivation, suppression, export), profils publics ou privés
+avec photo, couverture et lien, amis et abonnements, blocage et signalement, messages avec photos, réponses et
+suppression, groupes avec discussion, publications (jusqu'à 4 photos, lieu, hashtags, mentions, partage,
+enregistrement), stories de 24 h avec vues et réponses, recherche, tendances, notifications dans l'application,
+administration (suspension, badge, signalements), mode sombre.
+
+## Administrateur
+Créer un compte, puis lancer le serveur avec la variable ADMIN égale à son identifiant :
+Linux/macOS : `ADMIN=monpseudo npm start` · Windows PowerShell : `$env:ADMIN="monpseudo"; npm start`
 
 ## Pas encore fait
-Vérification par e-mail ou SMS, connexion Google/Apple, vidéos, fichiers, photos dans les messages, groupes, appels,
-chiffrement de bout en bout, notifications push, Wallet, mini-apps, administration, autres langues,
-application iOS.
-
-## APK Android
-Voir `android/LISEZMOI.md`. L'APK est une coquille qui affiche le serveur : il faut que celui-ci tourne.
+Vidéos et Reels, messages vocaux, fichiers, appels, lives, notifications push, événements et sondages,
+vérification par e-mail ou SMS, connexion Google/Apple, paiements et monétisation, détection automatique
+de contenus, langues autres que le français, application iOS.
 
 ## Écarts avec le cahier des charges
 Node sans NestJS, SQLite au lieu de PostgreSQL/Redis, SSE au lieu de WebSocket, web au lieu de React Native/Next.js.
