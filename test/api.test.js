@@ -1,0 +1,34 @@
+const test=require('node:test'),assert=require('node:assert');
+const {createApp}=require('../server');
+test('parcours : comptes, amis, messages, publications, sessions',async t=>{
+  const s=createApp(':memory:');await new Promise(r=>s.listen(0,r));
+  t.after(()=>{s.closeAllConnections();s.close();});
+  const base='http://127.0.0.1:'+s.address().port;
+  const client=()=>{let cookie='';return async(url,body)=>{
+    const r=await fetch(base+url,{method:body?'POST':'GET',headers:{cookie,...(body&&{'content-type':'application/json'})},body:body&&JSON.stringify(body)});
+    const c=r.headers.get('set-cookie');if(c)cookie=c.split(';')[0];return {status:r.status,data:await r.json()};};};
+  const a=client(),b=client(),c=client();
+  const reg=(u,h)=>u('/api/register',{name:h,handle:h,contact:h+'@example.com',password:'motdepasse1'});
+  const A=(await reg(a,'alice')).data,B=(await reg(b,'bruno')).data;await reg(c,'chloe');
+  assert.equal((await reg(client(),'alice')).status,409);
+  assert.equal((await client()('/api/me')).status,401);
+  assert.equal((await client()('/api/login',{login:'alice',password:'faux'})).status,401);
+  assert.equal((await a('/api/messages',{to:B.id,body:'salut'})).status,403);
+  await a('/api/friends/request',{id:B.id});
+  assert.equal((await b('/api/friends/answer',{id:A.id,accept:true})).status,200);
+  await a('/api/messages',{to:B.id,body:'salut'});
+  assert.equal((await b('/api/messages?with='+A.id)).data[0].body,'salut');
+  await a('/api/posts',{body:'Bonjour'});
+  const post=(await b('/api/posts')).data[0];assert.equal(post.body,'Bonjour');
+  assert.equal((await c('/api/posts')).data.length,0);
+  assert.equal((await c('/api/posts/like',{id:post.id})).status,404);
+  assert.equal((await b('/api/posts/delete',{id:post.id})).status,404);
+  const image='data:image/jpeg;base64,AAAA';
+  assert.equal((await a('/api/stories',{body:'',image})).status,200);
+  assert.equal((await b('/api/stories')).data[0].image,image);
+  assert.equal((await c('/api/stories')).data.length,0);
+  assert.equal((await a('/api/posts',{image:'data:text/html;base64,AAAA'})).status,400);
+  await a('/api/posts',{image});assert.equal((await b('/api/posts')).data[0].image,image);
+  await a('/api/logout-all',{});
+  assert.equal((await a('/api/me')).status,401);
+});
