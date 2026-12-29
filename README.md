@@ -11,10 +11,11 @@ Ouvrir http://localhost:3000. Aucun `npm install` n'est nécessaire. Tests : `np
 Inscription (e-mail ou téléphone, non vérifiés), connexion, sessions et déconnexion de tous les appareils,
 changement de mot de passe, recherche, demandes d'amitié, messages texte en temps réel (SSE),
 publications texte et photo entre amis avec « j'aime », commentaires et modification, stories de 24 h,
-blocage, export des données, suppression du compte, profil, mode sombre.
+blocage, export des données, suppression et désactivation du compte, double authentification,
+réinitialisation du mot de passe par code de secours, profil, mode sombre.
 
 ## Pas encore fait
-OTP, mot de passe oublié, double authentification, vidéos, fichiers, photos dans les messages, groupes, appels,
+Vérification par e-mail ou SMS, connexion Google/Apple, vidéos, fichiers, photos dans les messages, groupes, appels,
 chiffrement de bout en bout, notifications push, Wallet, mini-apps, administration, autres langues,
 application iOS.
 

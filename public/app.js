@@ -3,7 +3,7 @@ const main=document.getElementById('main'),nav=document.getElementById('nav');
 // textContent partout : le contenu des utilisateurs n'est jamais interprété comme du HTML
 function h(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids.filter(k=>k!=null&&k!==false));return e;}
 const btn=(label,fn,cls='')=>h('button',{type:'button',textContent:label,className:cls,onclick:()=>Promise.resolve(fn()).catch(err)});
-const field=(name,label,type='text')=>h('input',{name,type,placeholder:label,ariaLabel:label,required:name!=='bio'});
+const field=(name,label,type='text')=>h('input',{name,type,placeholder:label,ariaLabel:label,required:name!=='bio'&&name!=='code'});
 function toast(t){const e=document.getElementById('toast');e.textContent=t;e.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>e.hidden=true,4000);}
 function err(e){toast(e.message);if(e.status===401&&user){user=null;stop();render();}}
 async function api(url,body){
@@ -19,10 +19,29 @@ function start(){events=new EventSource('/api/events');events.onmessage=()=>{if(
 function stop(){events?.close();events=null;chat=null;tab='chats';}
 function enter(u){user=u;start();render();}
 function authView(register){
-  const fields=register?[field('name','Nom complet'),field('handle','Identifiant UNETIME'),field('contact','E-mail ou téléphone'),field('password','Mot de passe (8 caractères min.)','password')]:[field('login','Identifiant, e-mail ou téléphone'),field('password','Mot de passe','password')];
+  const fields=register?[field('name','Nom complet'),field('handle','Identifiant UNETIME'),field('contact','E-mail ou téléphone'),field('password','Mot de passe (8 caractères min.)','password')]:[field('login','Identifiant, e-mail ou téléphone'),field('password','Mot de passe','password'),field('code','Code à 6 chiffres (si double authentification)')];
   main.replaceChildren(h('h1',{textContent:'One app. One world.'}),
     form(fields,register?'Créer mon compte':'Se connecter',async d=>enter(await api(register?'/api/register':'/api/login',d))),
-    btn(register?"J'ai déjà un compte":'Créer un compte',()=>authView(!register),'alt'));
+    btn(register?"J'ai déjà un compte":'Créer un compte',()=>authView(!register),'alt'),...(register?[]:[btn('Mot de passe oublié',resetView,'alt')]));
+}
+function resetView(){
+  main.replaceChildren(h('h2',{textContent:'Mot de passe oublié'}),empty("Il te faut le code de secours créé dans l'onglet Moi."),
+    form([field('login','Identifiant, e-mail ou téléphone'),field('recovery','Code de secours'),field('password','Nouveau mot de passe','password')],'Réinitialiser',async d=>{await api('/api/reset',d);authView(false);toast('Mot de passe changé. Connecte-toi.');}),
+    btn('← Retour',()=>authView(false),'alt'));
+}
+async function securitySection(){
+  const s=await api('/api/security'),out=h('p',{className:'muted'}),next=h('div');
+  const pw=()=>field('password','Mot de passe','password');
+  const twofa=s.twofa
+    ?form([pw(),field('code','Code à 6 chiffres')],'Désactiver la double authentification',async d=>{await api('/api/2fa/disable',d);render();})
+    :form([pw()],'Activer la double authentification',async(d,f)=>{const {secret}=await api('/api/2fa/setup',d);f.reset();
+      next.replaceChildren(h('p',{textContent:"Ajoute cette clé dans une application d'authentification, puis entre le code affiché : "+secret}),
+        form([field('code','Code à 6 chiffres')],'Confirmer',async c=>{await api('/api/2fa/enable',c);toast('Double authentification activée');render();}));});
+  return [h('h2',{textContent:'Sécurité'}),empty('Double authentification : '+(s.twofa?'activée':'désactivée')),twofa,next,
+    empty(s.recovery?'Un code de secours existe. En créer un autre annule l’ancien.':'Crée un code de secours pour pouvoir réinitialiser ton mot de passe.'),
+    form([pw()],'Créer un code de secours',async(d,f)=>{const {code}=await api('/api/recovery',d);f.reset();out.textContent='Note ce code maintenant, il ne sera plus affiché : '+code;}),out,
+    h('h2',{textContent:'Désactiver mon compte'}),empty('Ton profil est masqué jusqu’à ta prochaine connexion.'),
+    form([pw()],'Désactiver',async d=>{await api('/api/account/deactivate',d);user=null;stop();render();})];
 }
 // réduit la photo sur le téléphone avant l'envoi
 async function shrink(file){
@@ -85,6 +104,7 @@ const views={
    btn('Mode clair / sombre',()=>{const d=document.documentElement.classList.toggle('dark');try{localStorage.setItem('dark',d?'1':'')}catch{}},'alt'),
    h('h2',{textContent:'Mot de passe'}),form([field('current','Actuel','password'),field('next','Nouveau','password')],'Changer',async(d,f)=>{await api('/api/password',d);f.reset();toast('Mot de passe changé');}),
    h('h2',{textContent:'Appareils connectés'}),...sessions.map(s=>card(s.current?'Cet appareil':'Autre appareil',s.device+' · '+new Date(s.created).toLocaleDateString('fr-FR'))),
+   ...await securitySection(),
    h('h2',{textContent:'Comptes bloqués'}),...blocks.map(b=>card(b.name,'@'+b.handle,btn('Débloquer',async()=>{await api('/api/unblock',{id:b.id});render();}))),!blocks.length&&empty('Aucun.'),
    btn('Voir mes données',async()=>{data.value=JSON.stringify(await api('/api/export'),null,2);data.hidden=false;},'alt'),data,
    h('h2',{textContent:'Supprimer mon compte'}),empty('Définitif : publications, messages et stories sont effacés.'),

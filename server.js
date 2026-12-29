@@ -1,5 +1,6 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
+const totp=require('./totp');
 
 function createApp(dbFile=path.join(__dirname,'unetime.db')){
 const db=new DatabaseSync(dbFile);
@@ -18,7 +19,8 @@ const text=(v,max,label)=>{v=typeof v==='string'?v.trim():'';if(!v||v.length>max
 const pass=v=>{if(typeof v!=='string'||v.length<8||v.length>128)fail(400,'Mot de passe : de 8 à 128 caractères.');return v;};
 const attempts=new Map();
 const limit=key=>{const now=Date.now(),a=(attempts.get(key)||[]).filter(t=>now-t<600000);if(a.length>=8)fail(429,'Trop de tentatives. Réessaie dans 10 minutes.');a.push(now);attempts.set(key,a);};
-const friends=(a,b)=>!!one("SELECT 1 FROM friendships WHERE status='accepted' AND ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))",a,b,b,a);
+const hidden=id=>!!one('SELECT 1 FROM deactivated WHERE user_id=?',id);
+const friends=(a,b)=>!hidden(a)&&!hidden(b)&&!!one("SELECT 1 FROM friendships WHERE status='accepted' AND ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))",a,b,b,a);
 
 function session(res,req,uid){
   const token=crypto.randomBytes(32).toString('hex');
@@ -32,6 +34,9 @@ const content=body=>{const image=photo(body.image),t=String(body.body||'').trim(
 
 const blocked=(a,b)=>!!one('SELECT 1 FROM blocks WHERE (by_id=? AND target_id=?) OR (by_id=? AND target_id=?)',a,b,b,a);
 const visiblePost=(uid,id)=>{const p=one('SELECT user_id FROM posts WHERE id=?',Number(id));if(!p||(p.user_id!==uid&&!friends(uid,p.user_id)))fail(404,'Publication introuvable.');return p;};
+
+const checkPassword=(uid,pw)=>{limit('pw:'+uid);if(!check(String(pw||''),one('SELECT password FROM users WHERE id=?',uid).password))fail(403,'Mot de passe incorrect.');attempts.delete('pw:'+uid);};
+const useCode=(uid,input)=>{const f=one('SELECT secret,used FROM twofa WHERE user_id=?',uid),step=f&&totp.verify(f.secret,input,f.used);if(!step)return false;run('UPDATE twofa SET used=? WHERE user_id=?',step,uid);return true;};
 
 const routes={
 'POST /api/register':({body,req,res})=>{
@@ -50,8 +55,26 @@ const routes={
   const id=String(body.login||'').trim().toLowerCase();limit('log:'+req.socket.remoteAddress+':'+id);
   const u=one('SELECT id,password FROM users WHERE handle=? OR email=? OR phone=?',id,id,id.replace(/[\s.-]/g,''));
   if(!u||!check(String(body.password||''),u.password))fail(401,'Identifiant ou mot de passe incorrect.');
+  if(one('SELECT 1 FROM twofa WHERE user_id=? AND enabled=1',u.id)){
+    if(!body.code)fail(401,'Entre le code à 6 chiffres de ton application d’authentification.');
+    if(!useCode(u.id,body.code))fail(401,'Code de vérification incorrect.');
+  }
+  run('DELETE FROM deactivated WHERE user_id=?',u.id);
   attempts.delete('log:'+req.socket.remoteAddress+':'+id);session(res,req,u.id);return me(u.id);
 },
+'POST /api/reset':({body,req})=>{
+  const id=String(body.login||'').trim().toLowerCase();limit('reset:'+req.socket.remoteAddress);limit('reset-id:'+id);
+  const u=one('SELECT u.id,r.code FROM users u JOIN recovery r ON r.user_id=u.id WHERE u.handle=? OR u.email=? OR u.phone=?',id,id,id.replace(/[\s.-]/g,''));
+  if(!u||u.code!==sha(String(body.recovery||'').replace(/[^a-z0-9]/gi,'').toLowerCase()))fail(401,'Identifiant ou code de secours incorrect.');
+  run('UPDATE users SET password=? WHERE id=?',hash(pass(body.password)),u.id);
+  for(const t of ['recovery','twofa','sessions'])run(`DELETE FROM ${t} WHERE user_id=?`,u.id);closeStreams(u.id);return {};
+},
+'POST /api/recovery':({uid,body})=>{checkPassword(uid,body.password);const c=crypto.randomBytes(10).toString('hex');run('INSERT OR REPLACE INTO recovery VALUES(?,?)',uid,sha(c));return {code:c.match(/.{4}/g).join('-')};},
+'GET /api/security':({uid})=>({twofa:!!one('SELECT 1 FROM twofa WHERE user_id=? AND enabled=1',uid),recovery:!!one('SELECT 1 FROM recovery WHERE user_id=?',uid)}),
+'POST /api/2fa/setup':({uid,body})=>{checkPassword(uid,body.password);if(one('SELECT 1 FROM twofa WHERE user_id=? AND enabled=1',uid))fail(409,'Déjà activée.');const secret=totp.newSecret();run('INSERT OR REPLACE INTO twofa(user_id,secret) VALUES(?,?)',uid,secret);return {secret};},
+'POST /api/2fa/enable':({uid,body})=>{limit('2fa:'+uid);if(!useCode(uid,body.code))fail(400,'Code incorrect.');run('UPDATE twofa SET enabled=1 WHERE user_id=?',uid);attempts.delete('2fa:'+uid);return {};},
+'POST /api/2fa/disable':({uid,body})=>{checkPassword(uid,body.password);if(!useCode(uid,body.code))fail(400,'Code incorrect.');run('DELETE FROM twofa WHERE user_id=?',uid);return {};},
+'POST /api/account/deactivate':({uid,body})=>{checkPassword(uid,body.password);run('INSERT OR IGNORE INTO deactivated VALUES(?)',uid);run('DELETE FROM sessions WHERE user_id=?',uid);closeStreams(uid);return {};},
 'GET /api/me':({uid})=>me(uid),
 'POST /api/logout':({uid,sid})=>{run('DELETE FROM sessions WHERE token=?',sid);for(const s of streams.get(uid)||[])if(s.sid===sid)s.res.end();return {};},
 'POST /api/logout-all':({uid})=>{run('DELETE FROM sessions WHERE user_id=?',uid);closeStreams(uid);return {};},
@@ -64,14 +87,14 @@ const routes={
 },
 'GET /api/users':({uid,url})=>{
   const s=(url.searchParams.get('q')||'').trim().toLowerCase().replace(/^@/,'');if(s.length<2)return [];
-  return q("SELECT id,handle,name FROM users WHERE id<>? AND (instr(handle,?)>0 OR instr(lower(name),?)>0) AND id NOT IN(SELECT target_id FROM blocks WHERE by_id=? UNION SELECT by_id FROM blocks WHERE target_id=?) LIMIT 20",uid,s,s,uid,uid);
+  return q("SELECT id,handle,name FROM users WHERE id<>? AND (instr(handle,?)>0 OR instr(lower(name),?)>0) AND id NOT IN(SELECT user_id FROM deactivated UNION SELECT target_id FROM blocks WHERE by_id=? UNION SELECT by_id FROM blocks WHERE target_id=?) LIMIT 20",uid,s,s,uid,uid);
 },
 'GET /api/contacts':({uid})=>({
-  friends:q("SELECT u.id,u.handle,u.name FROM friendships f JOIN users u ON u.id=CASE WHEN f.from_id=? THEN f.to_id ELSE f.from_id END WHERE f.status='accepted' AND ? IN(f.from_id,f.to_id) ORDER BY u.name",uid,uid),
-  requests:q("SELECT u.id,u.handle,u.name FROM friendships f JOIN users u ON u.id=f.from_id WHERE f.to_id=? AND f.status='pending'",uid)
+  friends:q("SELECT u.id,u.handle,u.name FROM friendships f JOIN users u ON u.id=CASE WHEN f.from_id=? THEN f.to_id ELSE f.from_id END WHERE f.status='accepted' AND ? IN(f.from_id,f.to_id) AND u.id NOT IN(SELECT user_id FROM deactivated) ORDER BY u.name",uid,uid),
+  requests:q("SELECT u.id,u.handle,u.name FROM friendships f JOIN users u ON u.id=f.from_id WHERE f.to_id=? AND f.status='pending' AND u.id NOT IN(SELECT user_id FROM deactivated)",uid)
 }),
 'POST /api/friends/request':({uid,body})=>{
-  const to=Number(body.id);if(to===uid||!me(to)||blocked(uid,to))fail(404,'Utilisateur introuvable.');
+  const to=Number(body.id);if(to===uid||!me(to)||hidden(to)||blocked(uid,to))fail(404,'Utilisateur introuvable.');
   if(one('SELECT 1 FROM friendships WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)',uid,to,to,uid))fail(409,'Une demande ou une amitié existe déjà.');
   run("INSERT INTO friendships VALUES(?,?,'pending')",uid,to);push(to,'contacts');return {};
 },
@@ -93,11 +116,11 @@ const routes={
   (SELECT count(*) FROM likes l WHERE l.post_id=p.id) likes,
   EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.user_id=?) liked
   FROM posts p JOIN users u ON u.id=p.user_id
-  WHERE p.user_id=? OR EXISTS(SELECT 1 FROM friendships f WHERE f.status='accepted' AND ((f.from_id=? AND f.to_id=p.user_id) OR (f.to_id=? AND f.from_id=p.user_id)))
+  WHERE p.user_id NOT IN(SELECT user_id FROM deactivated) AND (p.user_id=? OR EXISTS(SELECT 1 FROM friendships f WHERE f.status='accepted' AND ((f.from_id=? AND f.to_id=p.user_id) OR (f.to_id=? AND f.from_id=p.user_id))))
   ORDER BY p.id DESC LIMIT 50`,uid,uid,uid,uid),
 'POST /api/posts':({uid,body})=>{const [t,image]=content(body);const r=run('INSERT INTO posts(user_id,body,created) VALUES(?,?,?)',uid,t,Date.now());if(image)run('INSERT INTO photos VALUES(?,?)',r.lastInsertRowid,image);return {};},
 'GET /api/stories':({uid})=>{run('DELETE FROM stories WHERE created<?',Date.now()-86400000);return q(`SELECT s.id,s.user_id,s.body,s.image,s.created,u.name FROM stories s JOIN users u ON u.id=s.user_id
-  WHERE s.user_id=? OR EXISTS(SELECT 1 FROM friendships f WHERE f.status='accepted' AND ((f.from_id=? AND f.to_id=s.user_id) OR (f.to_id=? AND f.from_id=s.user_id)))
+  WHERE s.user_id NOT IN(SELECT user_id FROM deactivated) AND (s.user_id=? OR EXISTS(SELECT 1 FROM friendships f WHERE f.status='accepted' AND ((f.from_id=? AND f.to_id=s.user_id) OR (f.to_id=? AND f.from_id=s.user_id))))
   ORDER BY s.id DESC LIMIT 30`,uid,uid,uid);},
 'POST /api/stories':({uid,body})=>{const [t,image]=content(body);run('INSERT INTO stories(user_id,body,image,created) VALUES(?,?,?,?)',uid,t,image,Date.now());return {};},
 'POST /api/stories/delete':({uid,body})=>{if(!run('DELETE FROM stories WHERE id=? AND user_id=?',Number(body.id),uid).changes)fail(404,'Story introuvable.');return {};},
@@ -106,7 +129,7 @@ const routes={
   if(!run('DELETE FROM likes WHERE post_id=? AND user_id=?',Number(body.id),uid).changes)run('INSERT INTO likes VALUES(?,?)',Number(body.id),uid);return {};
 },
 'GET /api/comments':({uid,url})=>{const id=Number(url.searchParams.get('post'));visiblePost(uid,id);
-  return q('SELECT c.id,c.user_id,c.body,u.name FROM comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=? AND c.user_id NOT IN(SELECT target_id FROM blocks WHERE by_id=?) ORDER BY c.id LIMIT 200',id,uid);},
+  return q('SELECT c.id,c.user_id,c.body,u.name FROM comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=? AND c.user_id NOT IN(SELECT user_id FROM deactivated) AND c.user_id NOT IN(SELECT target_id FROM blocks WHERE by_id=?) ORDER BY c.id LIMIT 200',id,uid);},
 'POST /api/comments':({uid,body})=>{const p=visiblePost(uid,body.post);if(blocked(uid,p.user_id))fail(404,'Publication introuvable.');run('INSERT INTO comments(post_id,user_id,body,created) VALUES(?,?,?,?)',Number(body.post),uid,text(body.body,500,'Commentaire'),Date.now());return {};},
 'POST /api/posts/edit':({uid,body})=>{if(!run('UPDATE posts SET body=? WHERE id=? AND user_id=?',text(body.body,1000,'Publication'),Number(body.id),uid).changes)fail(404,'Publication introuvable.');return {};},
 'GET /api/blocks':({uid})=>q('SELECT u.id,u.handle,u.name FROM blocks b JOIN users u ON u.id=b.target_id WHERE b.by_id=?',uid),
@@ -145,7 +168,7 @@ const server=http.createServer(async(req,res)=>{
       const s={res,sid},set=streams.get(uid)||new Set();set.add(s);streams.set(uid,set);res.on('close',()=>set.delete(s));return;
     }
     const key=req.method+' '+url.pathname;if(!Object.hasOwn(routes,key))fail(404,'Page introuvable.');
-    if(!uid&&!['POST /api/register','POST /api/login'].includes(key))fail(401,'Connecte-toi.');
+    if(!uid&&!['POST /api/register','POST /api/login','POST /api/reset'].includes(key))fail(401,'Connecte-toi.');
     let body={};
     if(req.method==='POST'){
       if(!String(req.headers['content-type']).startsWith('application/json'))fail(415,'JSON attendu.');
