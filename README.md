@@ -10,7 +10,8 @@ Ouvrir http://localhost:3000. Aucun `npm install` n'est nécessaire. Tests : `np
 ## Ce qui fonctionne
 Inscription (e-mail ou téléphone, non vérifiés), connexion, sessions et déconnexion de tous les appareils,
 changement de mot de passe, recherche, demandes d'amitié, messages texte en temps réel (SSE),
-publications texte et photo entre amis avec « j'aime », stories de 24 h, profil, mode sombre.
+publications texte et photo entre amis avec « j'aime », commentaires et modification, stories de 24 h,
+blocage, export des données, suppression du compte, profil, mode sombre.
 
 ## Pas encore fait
 OTP, mot de passe oublié, double authentification, vidéos, fichiers, photos dans les messages, groupes, appels,

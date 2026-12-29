@@ -32,6 +32,13 @@ async function shrink(file){
 }
 const composer=(url,hint,label)=>form([h('textarea',{name:'body',placeholder:hint,ariaLabel:hint}),h('input',{name:'file',type:'file',accept:'image/*',ariaLabel:'Photo'})],label,async d=>{await api(url,{body:d.body,image:await shrink(d.file)});render();});
 const picture=src=>src&&h('img',{src,alt:'Photo partagée',className:'photo'});
+async function comments(box,post){
+  const list=await api('/api/comments?post='+post);
+  box.replaceChildren(...list.map(c=>h('p',{textContent:c.name+' : '+c.body})),form([field('body','Ton commentaire')],'Envoyer',async d=>{await api('/api/comments',{post,...d});await comments(box,post);}));
+}
+function editPost(card,p){
+  const f=form([h('textarea',{name:'body',value:p.body,ariaLabel:'Texte',required:true})],'Enregistrer',async d=>{await api('/api/posts/edit',{id:p.id,...d});render();});card.append(f);
+}
 const views={
  async chats(){
   if(chat){
@@ -46,7 +53,7 @@ const views={
   const {friends,requests}=await api('/api/contacts');
   return [h('h2',{textContent:'Contacts'}),
    ...requests.map(r=>card(r.name,'veut être ton ami',btn('Accepter',async()=>{await api('/api/friends/answer',{id:r.id,accept:true});render();}),btn('Refuser',async()=>{await api('/api/friends/answer',{id:r.id,accept:false});render();},'alt'))),
-   ...friends.map(f=>card(f.name,'@'+f.handle,btn('Message',()=>{chat=f;tab='chats';render();}))),
+   ...friends.map(f=>card(f.name,'@'+f.handle,btn('Message',()=>{chat=f;tab='chats';render();}),btn('Bloquer',async()=>{await api('/api/block',{id:f.id});render();},'alt'))),
    !friends.length&&empty("Aucun ami pour l'instant. Cherche-en dans Découvrir.")];
  },
  async discover(){
@@ -63,17 +70,25 @@ const views={
    h('h2',{textContent:'Moments'}),composer('/api/posts','Quoi de neuf ?','Publier'),
    ...posts.map(p=>{const c=card(p.name,new Date(p.created).toLocaleString('fr-FR'));c.append(...[picture(p.image)].filter(Boolean),h('p',{textContent:p.body}),
      btn((p.liked?'♥ ':'♡ ')+p.likes,async()=>{await api('/api/posts/like',{id:p.id});render();},p.liked?'':'alt'));
-     if(p.user_id===user.id)c.append(btn('Supprimer',async()=>{await api('/api/posts/delete',{id:p.id});render();},'alt'));return c;}),
+     const box=h('div',{className:'thread'});
+     c.append(btn('Commenter',()=>comments(box,p.id),'alt'));
+     if(p.user_id===user.id)c.append(btn('Modifier',()=>editPost(c,p),'alt'));
+     if(p.user_id===user.id)c.append(btn('Supprimer',async()=>{await api('/api/posts/delete',{id:p.id});render();},'alt'));c.append(box);return c;}),
    !posts.length&&empty('Les publications de toi et de tes amis apparaîtront ici.')];
  },
  async me(){
-  const sessions=await api('/api/sessions');
+  const sessions=await api('/api/sessions'),blocks=await api('/api/blocks');
+  const data=h('textarea',{readOnly:true,hidden:true,rows:10,ariaLabel:'Mes données'});
   const profile=form([field('name','Nom complet'),field('bio','Biographie')],'Enregistrer',async d=>{user=await api('/api/profile',d);toast('Profil enregistré');});
   profile[0].value=user.name;profile[1].value=user.bio;
   return [h('h2',{textContent:'@'+user.handle}),profile,
    btn('Mode clair / sombre',()=>{const d=document.documentElement.classList.toggle('dark');try{localStorage.setItem('dark',d?'1':'')}catch{}},'alt'),
    h('h2',{textContent:'Mot de passe'}),form([field('current','Actuel','password'),field('next','Nouveau','password')],'Changer',async(d,f)=>{await api('/api/password',d);f.reset();toast('Mot de passe changé');}),
    h('h2',{textContent:'Appareils connectés'}),...sessions.map(s=>card(s.current?'Cet appareil':'Autre appareil',s.device+' · '+new Date(s.created).toLocaleDateString('fr-FR'))),
+   h('h2',{textContent:'Comptes bloqués'}),...blocks.map(b=>card(b.name,'@'+b.handle,btn('Débloquer',async()=>{await api('/api/unblock',{id:b.id});render();}))),!blocks.length&&empty('Aucun.'),
+   btn('Voir mes données',async()=>{data.value=JSON.stringify(await api('/api/export'),null,2);data.hidden=false;},'alt'),data,
+   h('h2',{textContent:'Supprimer mon compte'}),empty('Définitif : publications, messages et stories sont effacés.'),
+   form([field('password','Mot de passe','password')],'Supprimer définitivement',async d=>{await api('/api/account/delete',d);user=null;stop();render();}),
    btn('Se déconnecter',async()=>{await api('/api/logout',{});user=null;stop();render();}),
    btn('Déconnecter tous les appareils',async()=>{await api('/api/logout-all',{});user=null;stop();render();},'alt')];
  }

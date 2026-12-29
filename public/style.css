@@ -17,3 +17,4 @@ nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);b
 nav button{flex:1;border-radius:0;background:none;color:var(--fg);font-size:11px;padding:10px 0}nav button.on{background:var(--y);color:#151515}
 #toast{position:fixed;left:16px;right:16px;bottom:80px;background:#333;color:#fff;padding:12px;border-radius:10px;text-align:center}
 .photo{width:100%;border-radius:10px}
+.thread{width:100%;display:grid;gap:8px}.card>form{width:100%}
